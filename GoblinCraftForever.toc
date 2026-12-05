@@ -2,7 +2,7 @@
 ## Title: Goblin Craft Forever
 ## Notes: Local-only export of professions, known recipes, and bag inventory for Goblin Exchange Craft (Forever).
 ## Author: Goblin Exchange
-## Version: 0.1.0
+## Version: 0.1.1
 ## SavedVariables: GoblinCraftForeverDB
 ## AllowLoadGameType: camelot
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01

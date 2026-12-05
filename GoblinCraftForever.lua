@@ -184,68 +184,122 @@ local function professionFromSkillLine(skillLine)
   return nil
 end
 
-local function knownRecipesForProfession(profInfo, skillLine)
-  local recipes = {}
+local function mergeRecipeIds(...)
   local seen = {}
-
-  local professionId = profInfo and (profInfo.professionID or profInfo.profession)
-  if professionId and C_TradeSkillUI.GetProfessionSpells then
-    local ok, spells = pcall(C_TradeSkillUI.GetProfessionSpells, professionId, skillLine)
-    if ok and type(spells) == "table" then
-      for _, spellId in ipairs(spells) do
-        if type(spellId) == "number" and not seen[spellId] then
-          seen[spellId] = true
-          table.insert(recipes, spellId)
+  local out = {}
+  for i = 1, select("#", ...) do
+    local list = select(i, ...)
+    if type(list) == "table" then
+      for _, recipeId in ipairs(list) do
+        if type(recipeId) == "number" and not seen[recipeId] then
+          seen[recipeId] = true
+          table.insert(out, recipeId)
         end
       end
     end
   end
+  table.sort(out)
+  return out
+end
 
-  -- If the profession UI is currently open on this skill line, merge learned recipe IDs.
-  if C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeInfo then
-    local openSkillLine = nil
-    if C_TradeSkillUI.GetProfessionInfoBySkillLineID and C_TradeSkillUI.IsTradeSkillReady then
-      local base = C_TradeSkillUI.GetBaseProfessionInfo and C_TradeSkillUI.GetBaseProfessionInfo()
-      openSkillLine = base and base.professionID and base.skillLineID or (base and base.skillLineID)
-    end
-    if C_TradeSkillUI.GetChildProfessionInfo then
-      local child = C_TradeSkillUI.GetChildProfessionInfo()
-      if child and child.professionID then
-        -- Prefer matching by skillLine when available.
-      end
-    end
-
-    local ok, allIds = pcall(C_TradeSkillUI.GetAllRecipeIDs)
-    if ok and type(allIds) == "table" then
-      for _, recipeId in ipairs(allIds) do
-        local info = C_TradeSkillUI.GetRecipeInfo(recipeId)
-        if info and info.learned and info.recipeID and not seen[info.recipeID] then
-          -- If we know the open profession's skill line, only accept matching recipes.
-          local matches = true
-          if skillLine and C_TradeSkillUI.GetProfessionInfoByRecipeID then
-            local pinfo = C_TradeSkillUI.GetProfessionInfoByRecipeID(info.recipeID)
-            if pinfo and pinfo.professionID and skillLine then
-              -- Keep recipe; GetProfessionSpells already scoped when possible.
-              matches = true
-            end
-          end
-          if matches then
-            seen[info.recipeID] = true
-            table.insert(recipes, info.recipeID)
-          end
-        end
-      end
-    end
+-- Forever exposes one trade-skill UI at a time. GetAllRecipeIDs() is only valid for
+-- the currently open profession — never apply that list to every profession.
+local function getOpenTradeSkillContext()
+  if not C_TradeSkillUI then
+    return nil
+  end
+  if C_TradeSkillUI.IsTradeSkillReady and not C_TradeSkillUI.IsTradeSkillReady() then
+    return nil
   end
 
+  local info = nil
+  if C_TradeSkillUI.GetChildProfessionInfo then
+    local ok, child = pcall(C_TradeSkillUI.GetChildProfessionInfo)
+    if ok and child and (child.skillLineID or child.professionID or child.professionName) then
+      info = child
+    end
+  end
+  if not info and C_TradeSkillUI.GetBaseProfessionInfo then
+    local ok, base = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
+    if ok and base then
+      info = base
+    end
+  end
+  if not info then
+    return nil
+  end
+
+  return {
+    skillLineID = info.skillLineID or info.professionID,
+    professionID = info.professionID or info.skillLineID,
+    name = info.professionName or info.name,
+  }
+end
+
+local function harvestOpenTradeSkillRecipes()
+  local recipes = {}
+  if not (C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeInfo) then
+    return recipes
+  end
+
+  local ok, allIds = pcall(C_TradeSkillUI.GetAllRecipeIDs)
+  if not (ok and type(allIds) == "table") then
+    return recipes
+  end
+
+  local seen = {}
+  for _, recipeId in ipairs(allIds) do
+    local info = C_TradeSkillUI.GetRecipeInfo(recipeId)
+    local id = info and (info.recipeID or recipeId)
+    if info and info.learned and type(id) == "number" and not seen[id] then
+      seen[id] = true
+      table.insert(recipes, id)
+    end
+  end
   table.sort(recipes)
   return recipes
 end
 
-local function collectProfessions()
+local function openMatchesProfession(openCtx, skillLine, name)
+  if not openCtx then
+    return false
+  end
+  if skillLine and openCtx.skillLineID and skillLine == openCtx.skillLineID then
+    return true
+  end
+  if skillLine and openCtx.professionID and skillLine == openCtx.professionID then
+    return true
+  end
+  if name and openCtx.name and string.lower(name) == string.lower(openCtx.name) then
+    return true
+  end
+  return false
+end
+
+local function indexProfessionsById(professions)
+  local byId = {}
+  if type(professions) ~= "table" then
+    return byId
+  end
+  for _, prof in ipairs(professions) do
+    if prof and prof.id then
+      byId[prof.id] = prof
+    end
+  end
+  return byId
+end
+
+local function collectProfessions(previousProfessions)
   local out = {}
   if not GetProfessions or not GetProfessionInfo then
     return out
+  end
+
+  local prevById = indexProfessionsById(previousProfessions)
+  local openCtx = getOpenTradeSkillContext()
+  local openRecipes = nil
+  if openCtx then
+    openRecipes = harvestOpenTradeSkillRecipes()
   end
 
   local indices = { GetProfessions() }
@@ -260,7 +314,19 @@ local function collectProfessions()
         end
         local skill = skillLevel or (profInfo and profInfo.skillLevel) or 0
         local maxSkill = maxSkillLevel or (profInfo and profInfo.maxSkillLevel) or 0
-        local known = knownRecipesForProfession(profInfo, skillLine)
+
+        local previous = prevById[skillLine]
+        local known = (previous and previous.knownRecipeIds) or {}
+
+        -- Only update the profession whose window is open. GetAllRecipeIDs is scoped to
+        -- that UI — replace when we have a non-empty harvest (clears prior cross-profession
+        -- pollution); keep previous IDs for every other profession and when UI is empty/loading.
+        if openCtx and openRecipes and openMatchesProfession(openCtx, skillLine, displayName) then
+          if #openRecipes > 0 then
+            known = openRecipes
+          end
+        end
+
         table.insert(out, {
           id = skillLine,
           name = displayName,
@@ -278,7 +344,7 @@ local function collectProfessions()
   return out
 end
 
-local function collectCharacter()
+local function collectCharacter(previousCharacter)
   local name = UnitName("player")
   local _, classFile, classId = UnitClass("player")
   local factionGroup = UnitFactionGroup("player")
@@ -286,13 +352,14 @@ local function collectCharacter()
 
   classFile = classFile or (classId and CLASS_FILE_BY_ID[classId]) or "UNKNOWN"
 
+  local previousProfessions = previousCharacter and previousCharacter.professions or nil
   local char = {
     name = name,
     class = classFile,
     classId = classId,
     faction = factionGroup,
     updatedAt = utcNowIso(),
-    professions = collectProfessions(),
+    professions = collectProfessions(previousProfessions),
     bags = collectBags(),
   }
   if realm and realm ~= "" then
@@ -303,8 +370,10 @@ end
 
 local function storeCurrentCharacter()
   local db = ensureDB()
-  local char = collectCharacter()
-  db.characters[characterKey(char.name)] = char
+  local key = characterKey(UnitName("player"))
+  local previous = db.characters[key]
+  local char = collectCharacter(previous)
+  db.characters[key] = char
   db.lastCollectedAt = char.updatedAt
   db.lastCharacter = char.name
   return char
@@ -449,13 +518,19 @@ SlashCmdList.GOBLINCRAFTFOREVER = function(msg)
     print("  /gcf          — collect + show copyable JSON export")
     print("  /gcf collect  — refresh this character into SavedVariables only")
     print("  /gcf export   — same as /gcf")
-    print("  Tip: open each profession window once so known recipes fill in.")
+    print("  Tip: open EACH profession window once (recipes merge per profession).")
+    print("  Then /gcf — export keeps previously scanned recipes.")
   elseif msg == "collect" then
     local char = storeCurrentCharacter()
+    local recipeTotal = 0
+    for _, prof in ipairs(char.professions or {}) do
+      recipeTotal = recipeTotal + #(prof.knownRecipeIds or {})
+    end
     print(string.format(
-      "|cff00ff96Goblin Craft Forever|r: stored %s (%d professions, %d bag stacks).",
+      "|cff00ff96Goblin Craft Forever|r: stored %s (%d professions, %d known recipes, %d bag stacks).",
       char.name,
       #(char.professions or {}),
+      recipeTotal,
       #(char.bags or {})
     ))
   else
@@ -488,7 +563,37 @@ GCF:SetScript("OnEvent", function(_, event, arg1)
       existing.updatedAt = utcNowIso()
     end
   elseif event == "TRADE_SKILL_LIST_UPDATE" or event == "TRADE_SKILL_DATA_SOURCE_CHANGED" then
-    -- Profession UI opened / recipes available — refresh professions + recipes.
-    storeCurrentCharacter()
+    -- Profession UI opened / recipes available — merge this open profession only.
+    local db = ensureDB()
+    local key = characterKey(UnitName("player"))
+    local previous = db.characters[key]
+    local openCtx = getOpenTradeSkillContext()
+    local prevCount = 0
+    if previous and openCtx then
+      for _, prof in ipairs(previous.professions or {}) do
+        if openMatchesProfession(openCtx, prof.id, prof.name) then
+          prevCount = #(prof.knownRecipeIds or {})
+          break
+        end
+      end
+    end
+    local char = storeCurrentCharacter()
+    if openCtx and openCtx.name then
+      local count = 0
+      for _, prof in ipairs(char.professions or {}) do
+        if openMatchesProfession(openCtx, prof.id, prof.name) then
+          count = #(prof.knownRecipeIds or {})
+          break
+        end
+      end
+      if count > prevCount then
+        print(string.format(
+          "|cff00ff96Goblin Craft Forever|r: %s recipes updated (%d → %d known).",
+          openCtx.name,
+          prevCount,
+          count
+        ))
+      end
+    end
   end
 end)

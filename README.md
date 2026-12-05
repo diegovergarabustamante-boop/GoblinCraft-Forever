@@ -27,7 +27,7 @@ Local-only **World of Warcraft: Forever** addon that exports your characters’ 
 ## How to export
 
 1. Log into each crafting alt at least once.
-2. **Open each profession window once** on that character so known recipes can populate (Forever uses `C_TradeSkillUI`; the addon **merges** learned recipe IDs per profession into SavedVariables — opening Engineering does not wipe Mining, etc.).
+2. **Open each profession window once** on that character so known recipes can populate. Forever’s `GetAllRecipeIDs` only covers the **open** trade skill; the addon writes those IDs only to that skill-line id (Cooking/Mining stay empty until you open them). If recipes look wrong: `/gcf wiperecipes`, then re-open each profession.
 3. Run:
 
    ```text
